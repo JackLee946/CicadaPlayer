@@ -11,7 +11,7 @@ else ()
     set(ARCH x86_64)
 endif ()
 
-set(SDL_DIR "$ENV{HOME}/Downloads/SDL2-2.0.10")
+set(SDL_DIR "${WINDOWS_INSTALL_DIR}/SDL2-2.0.10")
 if (MSVC)
   set(COMMON_LIB_DIR ${COMMON_LIB_DIR}
           ${WINDOWS_INSTALL_DIR}/ffmpeg/win32/${ARCH}/bin)
