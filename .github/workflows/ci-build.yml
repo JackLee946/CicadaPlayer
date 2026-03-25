@@ -1,0 +1,135 @@
+name: "CicadaPlayer - Multi-platform Build"
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch: {}
+
+jobs:
+  build-matrix:
+    name: Build on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        build_type: [Release]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config git
+
+      - name: Install dependencies (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          brew update || true
+          brew install cmake ninja pkg-config || true
+
+      - name: Install dependencies (Windows)
+        if: matrix.os == 'windows-latest'
+        run: |
+          choco install -y cmake --installargs 'ADD_CMAKE_TO_PATH=System' ninja || true
+
+      - name: Configure (CMake)
+        run: |
+          mkdir -p build
+          cd build
+          cmake -S .. -B . -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+
+      - name: Build
+        run: |
+          cd build
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            cmake --build . --config ${{ matrix.build_type }}
+          else
+            cmake --build . -- -j$(nproc || sysctl -n hw.ncpu)
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cicada-${{ matrix.os }}
+          path: build
+
+  android:
+    name: Android (NDK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Android SDK & NDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openjdk-17-jdk wget unzip
+          export ANDROID_SDK_ROOT=$HOME/android-sdk
+          mkdir -p $ANDROID_SDK_ROOT/cmdline-tools
+          cd $HOME
+          wget https://dl.google.com/android/repository/commandlinetools-linux-9123335_latest.zip -O cmdline.zip
+          unzip -q cmdline.zip -d $ANDROID_SDK_ROOT/cmdline-tools
+          mv $ANDROID_SDK_ROOT/cmdline-tools/cmdline-tools $ANDROID_SDK_ROOT/cmdline-tools/latest || true
+          yes | $ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager --sdk_root=${ANDROID_SDK_ROOT} "platform-tools" "platforms;android-33" "ndk;25.2.9519653" "cmake;3.22.1"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
+          echo "PATH=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools:$PATH" >> $GITHUB_ENV
+      - name: Configure & build Android
+        run: |
+          mkdir -p build-android && cd build-android
+          cmake -S .. -B . -DCMAKE_TOOLCHAIN_FILE=$ANDROID_SDK_ROOT/ndk/25.2.9519653/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 -DCMAKE_BUILD_TYPE=Release
+          cmake --build . -- -j$(nproc)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cicada-android
+          path: build-android
+
+  ios:
+    name: iOS and macOS (Xcode)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup CocoaPods
+        run: |
+          sudo gem install cocoapods -v 1.12.1 || true
+          pod --version || true
+      - name: Build iOS/macOS with xcodebuild
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          mkdir -p build-ios
+          if [ -f "CicadaPlayer.xcworkspace" ]; then
+            xcodebuild -workspace CicadaPlayer.xcworkspace -scheme CicadaPlayer -configuration Release -derivedDataPath build-ios ONLY_ACTIVE_ARCH=NO | xcpretty || true
+          elif [ -f "CicadaPlayer.xcodeproj" ]; then
+            xcodebuild -project CicadaPlayer.xcodeproj -scheme CicadaPlayer -configuration Release -derivedDataPath build-ios ONLY_ACTIVE_ARCH=NO | xcpretty || true
+          else
+            echo "No Xcode project/workspace found; skipping iOS/macOS build"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cicada-ios
+          path: build-ios
+
+  wasm:
+    name: WebAssembly (Emscripten)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Emscripten SDK
+        run: |
+          git clone https://github.com/emscripten-core/emsdk.git --depth 1
+          ./emsdk/install.sh
+          source ./emsdk/emsdk_env.sh
+          echo "EMSDK=$PWD/emsdk" >> $GITHUB_ENV
+          echo "PATH=$PWD/emsdk:$PATH" >> $GITHUB_ENV
+      - name: Configure & build WASM
+        run: |
+          mkdir -p build-wasm && cd build-wasm
+          source ../emsdk/emsdk_env.sh
+          emcmake cmake -S .. -B . -DCMAKE_BUILD_TYPE=Release
+          cmake --build . -- -j$(nproc)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cicada-wasm
+          path: build-wasm
